@@ -1,0 +1,13 @@
+# secrets and login session
+.env
+session.json
+
+# scraped data and debug files
+jobs.csv
+jobs_old_*.csv
+debug_page.*
+
+# Python and editor
+.venv/
+__pycache__/
+.idea/
