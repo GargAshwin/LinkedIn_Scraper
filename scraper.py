@@ -18,7 +18,7 @@ load_dotenv(Path(__file__).with_name(".env"))
 
 # ---------- settings ----------
 SEARCHES = ["swe"]        # names from KEYWORD_GROUPS to run
-MAX_PAGES = 10            # stops sooner if there's no Next button
+MAX_PAGES = 1            # stops sooner if there's no Next button
 LOCATION = "Virginia, United States"
 SESSION = "session.json"
 CSV_PATH = "jobs.csv"
@@ -27,7 +27,7 @@ CSV_PATH = "jobs.csv"
 CARD = 'div[role="button"][componentkey^="job-card-component-ref-"]'
 DESCRIPTION = '[data-sdui-screen$="SemanticJobDetails"] [data-testid="expandable-text-box"]'
 DETAILS = '[data-sdui-screen$="SemanticJobDetails"]'
-NEXT_PAGE = '[data-testid="pagination-controls-next-button-visible"]'
+PAGE_LIST = '[data-testid="pagination-controls-list"]'
 VIRGINIA_GEO_ID = "101630962"
 
 KEYWORD_GROUPS = {
@@ -74,13 +74,27 @@ CLEARANCE = re.compile(r"security clearance|secret clearance|top[- ]secret|ts/sc
 NO_CLEARANCE = re.compile(r"\bno (?:security )?clearance|clearance (?:is )?not (?:required|needed)", re.I)
 
 
+# Being able to get a clearance is fine; needing one already is not.
+OBTAIN = re.compile(r"\b(?:obtain\w*|get|receive)(?:\s+and\s+(?:maintain|hold|keep))?[^.;,\n]{0,60}?(?:clearance|ts/sci|polygraph)", re.I)
+ELIGIBLE = re.compile(r"\b(?:obtain\w*|eligib\w+)\b", re.I)
+HOLDS = re.compile(r"\b(?:active|current|existing)\b[^.;\n]{0,40}(?:clearance|secret|ts/sci|polygraph)|"
+                   r"clearance[^.;\n]{0,20}\b(?:active|current)\b|\bcurrently (?:hold|possess|have)|"
+                   r"\b(?:must|required to) (?:have|hold|possess)\b(?!\s+(?:the |an )?(?:ability|eligibility))", re.I)
+
+
+def needs_clearance(part):
+    if not CLEARANCE.search(part) or NO_CLEARANCE.search(part) or OPTIONAL.search(part):
+        return False
+    if HOLDS.search(OBTAIN.sub("", part)):
+        return True
+    return not ELIGIBLE.search(part)  # e.g. "Secret clearance required"
+
+
 def skip_reason(description):
     """Return (reason, evidence sentence), or (None, "")."""
     for part in re.split(r"\n|(?<=[.;!?])\s", description):
         evidence = part.strip()[:200]
-        if NO_CLEARANCE.search(part):
-            continue
-        if CLEARANCE.search(part):
+        if needs_clearance(part):
             return "clearance", evidence
         if OPTIONAL.search(part):
             continue
@@ -143,6 +157,22 @@ def write_row(row):
             writer.writeheader()
         writer.writerow(safe)
     counts[row["status"]] += 1
+
+
+def sort_csv():
+    """Rows with no skip reason go first: match, review, then couldn't load."""
+    if not Path(CSV_PATH).exists():
+        return
+    with open(CSV_PATH, newline="", encoding="utf-8-sig") as f:
+        rows = list({r["job_id"] or i: r for i, r in enumerate(csv.DictReader(f))}.values())  # newest row per job
+    order = {"match": 0, "review": 1, "couldn't load": 2}
+    rows.sort(key=lambda r: (bool(r["skip_reason"]), order.get(r["status"], 3)))
+    temp = Path(CSV_PATH + ".tmp")  # replace in one step so a crash can't lose the file
+    with open(temp, "w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.DictWriter(f, fieldnames=FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+    temp.replace(CSV_PATH)
 
 
 # ---------- browser ----------
@@ -258,10 +288,16 @@ def scrape_group(page, group, titles, seen, pages):
             process_card(page, cards.nth(i), group, seen)
             i += 1
         if page_num + 1 < pages:
-            if not page.locator(NEXT_PAGE).count():
+            number = page_button(page, page_num + 2)
+            if not number.count():
+                print(f"No page {page_num + 2} button, so this was the last page.")
                 return
-            page.locator(NEXT_PAGE).click()
+            number.click()
             page.wait_for_timeout(5000)
+
+
+def page_button(page, number):
+    return page.locator(PAGE_LIST).get_by_text(str(number), exact=True).first
 
 
 def main():
@@ -282,6 +318,7 @@ def main():
                 scrape_group(page, group, KEYWORD_GROUPS[group], seen, MAX_PAGES)
             browser.close()
     finally:
+        sort_csv()
         print("Summary:", dict(counts) or "no new jobs written")
 
 
