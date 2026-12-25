@@ -4,6 +4,8 @@ session.json
 
 # scraped data and debug files
 jobs.csv
+last_run.csv*
+jobs_*.csv
 jobs_old_*.csv
 debug_page.*
 
@@ -11,3 +13,4 @@ debug_page.*
 .venv/
 __pycache__/
 .idea/
+jobs.csv.tmp

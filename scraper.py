@@ -18,10 +18,10 @@ load_dotenv(Path(__file__).with_name(".env"))
 
 # ---------- settings ----------
 SEARCHES = ["swe"]        # names from KEYWORD_GROUPS to run
-MAX_PAGES = 1            # stops sooner if there's no Next button
+MAX_PAGES = 3             # stops sooner if there's no Next button
 LOCATION = "Virginia, United States"
 SESSION = "session.json"
-CSV_PATH = "jobs.csv"
+CSV_PATH = "last_run.csv"
 
 # Matched to LinkedIn's "search-results" page layout.
 CARD = 'div[role="button"][componentkey^="job-card-component-ref-"]'
