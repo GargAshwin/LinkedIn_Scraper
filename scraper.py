@@ -17,9 +17,9 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).with_name(".env"))
 
 # ---------- settings ----------
-#SEARCHES = ["internship", "internship_us", "software", "IT", "data"]  # names from KEYWORD_GROUPS to run
-SEARCHES = ["internship", "internship_us"]  # names from KEYWORD_GROUPS to run
-MAX_PAGES = 3             # per search; stops sooner at the last page
+#SEARCHES = ["internship", "internship_us", "new_grad", "new_grad_us", "entry_level", "entry_level_us", "software", "IT", "data"]  # names from KEYWORD_GROUPS to run
+SEARCHES = ["new_grad", "new_grad_us", "entry_level", "entry_level_us"]  # names from KEYWORD_GROUPS to run
+MAX_PAGES = 1             # per search; stops sooner at the last page
 LOCATION = "Virginia, United States"
 SESSION = "session.json"
 CSV_PATH = "last_run.csv"
@@ -35,6 +35,10 @@ US_GEO_ID = "103644278"
 KEYWORD_GROUPS = {
     "internship": ["internship"],
     "internship_us": ["internship"],   # same search, nationwide
+    "new_grad": ["new grad"],
+    "new_grad_us": ["new grad"],
+    "entry_level": ["jobs"],           # any job, with the Entry level filter
+    "entry_level_us": ["jobs"],
     "software": ["software engineer", "software developer", "web developer", "full stack developer",
                  "mobile developer", "QA engineer", "DevOps engineer", "cloud engineer"],
     "IT": ["IT support", "help desk", "IT technician", "desktop support", "systems administrator",
@@ -187,15 +191,15 @@ def sort_csv():
 
 # ---------- browser ----------
 def search_url(group, start):
-    internship = group.startswith("internship")
-    nationwide = group == "internship_us"
+    plain = group.startswith(("internship", "new_grad", "entry_level"))  # searched exactly as typed
+    nationwide = group.endswith("_us")
     titles = KEYWORD_GROUPS[group]
-    params = {"keywords": "internship" if internship else " OR ".join(f'"{t}"' for t in titles),
+    params = {"keywords": titles[0] if plain else " OR ".join(f'"{t}"' for t in titles),
               "location": "United States" if nationwide else LOCATION,
               "geoId": US_GEO_ID if nationwide else VIRGINIA_GEO_ID,
               "f_TPR": "r86400", "start": start}
-    if not internship:
-        params["f_E"] = "2"  # entry level; internships are a separate level
+    if not group.startswith(("internship", "new_grad")):
+        params["f_E"] = "2"  # entry level
     return "https://www.linkedin.com/jobs/search/?" + urlencode(params)
 
 
@@ -296,9 +300,9 @@ def scrape_group(page, group, titles, seen, pages):
     page.goto(search_url(group, 0), timeout=60000)
     page.wait_for_timeout(5000)
     stop_if_warned(page)
-    if not group.startswith("internship"):
+    if not group.startswith(("internship", "new_grad")):
         apply_entry_level(page)
-    if group != "internship_us" and not page.get_by_text(re.compile("Virginia")).count():
+    if not group.endswith("_us") and not page.get_by_text(re.compile("Virginia")).count():
         input("Set the location to Virginia in the browser, then press Enter here... ")
     for page_num in range(pages):
         stop_if_warned(page)
