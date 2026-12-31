@@ -150,7 +150,7 @@ function draw(){
     const info = el("div", "", li);
     const clean = v => (v || "").replace(/^'(?=[=+\-@])/, "");
     el("strong", clean(j.title) || "Job " + j.job_id, info);
-    el("small", clean(j.company) + (j.date_found ? ", found " + j.date_found : ""), info);
+    el("small", clean(j.company) + (j.category ? ", " + j.category : "") + (j.date_found ? ", found " + j.date_found : ""), info);
     if (j.skip_reason) el("small", "Skipped: " + j.skip_reason, info).title = j.evidence || "";
     else if (j.tech_terms) el("small", clean(j.tech_terms), info);
     if (!j.skip_reason && j.evidence) el("small", "Check: " + clean(j.evidence), info);

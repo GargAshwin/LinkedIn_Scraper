@@ -17,8 +17,9 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).with_name(".env"))
 
 # ---------- settings ----------
-SEARCHES = ["software", "IT", "data"]  # names from KEYWORD_GROUPS to run
-MAX_PAGES = 4             # per search; stops sooner at the last page
+#SEARCHES = ["internship", "internship_us", "software", "IT", "data"]  # names from KEYWORD_GROUPS to run
+SEARCHES = ["internship", "internship_us"]  # names from KEYWORD_GROUPS to run
+MAX_PAGES = 3             # per search; stops sooner at the last page
 LOCATION = "Virginia, United States"
 SESSION = "session.json"
 CSV_PATH = "last_run.csv"
@@ -29,8 +30,11 @@ DESCRIPTION = '[data-sdui-screen$="SemanticJobDetails"] [data-testid="expandable
 DETAILS = '[data-sdui-screen$="SemanticJobDetails"]'
 PAGE_LIST = '[data-testid="pagination-controls-list"]'
 VIRGINIA_GEO_ID = "101630962"
+US_GEO_ID = "103644278"
 
 KEYWORD_GROUPS = {
+    "internship": ["internship"],
+    "internship_us": ["internship"],   # same search, nationwide
     "software": ["software engineer", "software developer", "web developer", "full stack developer",
                  "mobile developer", "QA engineer", "DevOps engineer", "cloud engineer"],
     "IT": ["IT support", "help desk", "IT technician", "desktop support", "systems administrator",
@@ -182,10 +186,17 @@ def sort_csv():
 
 
 # ---------- browser ----------
-def search_url(titles, start):
-    return "https://www.linkedin.com/jobs/search/?" + urlencode({
-        "keywords": " OR ".join(f'"{t}"' for t in titles),
-        "location": LOCATION, "geoId": VIRGINIA_GEO_ID, "f_TPR": "r86400", "f_E": "2", "start": start})
+def search_url(group, start):
+    internship = group.startswith("internship")
+    nationwide = group == "internship_us"
+    titles = KEYWORD_GROUPS[group]
+    params = {"keywords": "internship" if internship else " OR ".join(f'"{t}"' for t in titles),
+              "location": "United States" if nationwide else LOCATION,
+              "geoId": US_GEO_ID if nationwide else VIRGINIA_GEO_ID,
+              "f_TPR": "r86400", "start": start}
+    if not internship:
+        params["f_E"] = "2"  # entry level; internships are a separate level
+    return "https://www.linkedin.com/jobs/search/?" + urlencode(params)
 
 
 def stop_if_warned(page):
@@ -257,7 +268,7 @@ def process_card(page, card, group, seen):
         card.evaluate("e => e.scrollIntoView({block: 'center'})", timeout=10000)
         page.wait_for_timeout(1000)
         job.update(title=card_text(card, 0), company=card_text(card, 1))
-        if SENIOR.search(job["title"]):
+        if not group.startswith("internship") and SENIOR.search(job["title"]):
             write_row({**job, "status": "skipped", "skip_reason": "senior title"})
             return
         card.locator("p").first.evaluate("e => e.click()", timeout=10000)
@@ -282,11 +293,12 @@ def process_card(page, card, group, seen):
 
 
 def scrape_group(page, group, titles, seen, pages):
-    page.goto(search_url(titles, 0), timeout=60000)
+    page.goto(search_url(group, 0), timeout=60000)
     page.wait_for_timeout(5000)
     stop_if_warned(page)
-    apply_entry_level(page)
-    if not page.get_by_text(re.compile("Virginia")).count():
+    if not group.startswith("internship"):
+        apply_entry_level(page)
+    if group != "internship_us" and not page.get_by_text(re.compile("Virginia")).count():
         input("Set the location to Virginia in the browser, then press Enter here... ")
     for page_num in range(pages):
         stop_if_warned(page)
