@@ -45,6 +45,26 @@ def act(action):
             proc.send_signal(signal.SIGTERM if os.name == "nt" else signal.SIGINT)
 
 
+def applied():
+    path = HERE / "applied.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def toggle_applied(job_id):
+    with lock:
+        saved = applied()
+        if job_id in saved:
+            del saved[job_id]
+        else:
+            job = next((j for j in jobs() if j.get("job_id") == job_id), None)
+            if not job:
+                return
+            saved[job_id] = {**job, "applied_on": str(date.today())}
+        temp = HERE / "applied.json.tmp"
+        temp.write_text(json.dumps(saved), encoding="utf-8")
+        temp.replace(HERE / "applied.json")
+
+
 def jobs():
     path = HERE / "last_run.csv"
     if not path.exists():
@@ -98,8 +118,8 @@ progress{width:100%;height:12px;accent-color:var(--accent)}
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const names = {match:"Matches", review:"Review", skipped:"Skipped", reposted:"Reposted", "couldn't load":"Couldn’t load"};
-let jobs = [], tab = "match", last = "";
+const names = {match:"Matches", review:"Review", skipped:"Skipped", reposted:"Reposted", "couldn't load":"Couldn’t load", applied:"Applied"};
+let applied = {}, jobs = [], tab = "match", last = "";
 
 const search = document.createElement("input");
 search.placeholder = "Search title, company or skill";
@@ -108,10 +128,13 @@ search.oninput = draw;
 function el(tag, text, parent){
   const e = document.createElement(tag); e.textContent = text || ""; parent.append(e); return e;
 }
+function inTab(key){
+  return key === "applied" ? Object.values(applied) : jobs.filter(j => j.status === key && !applied[j.job_id]);
+}
 function draw(){
   const tabs = $("tabs"); tabs.replaceChildren();
   for (const [key, label] of Object.entries(names)){
-    const b = el("button", label + " " + jobs.filter(j => j.status === key).length, tabs);
+    const b = el("button", label + " " + inTab(key).length, tabs);
     b.setAttribute("aria-pressed", key === tab);
     b.onclick = () => { tab = key; draw(); };
   }
@@ -119,9 +142,9 @@ function draw(){
   tabs.append(search); if (typing) search.focus();
   const list = $("list"); list.replaceChildren();
   const q = search.value.toLowerCase();
-  const shown = jobs.filter(j => j.status === tab &&
+  const shown = inTab(tab).filter(j =>
     [j.title, j.company, j.tech_terms].join(" ").toLowerCase().includes(q));
-  if (!shown.length) el("li", jobs.length ? "No jobs here. Try another tab or search." : "No jobs yet. Press Run to collect some.", list).className = "empty";
+  if (!shown.length) el("li", jobs.length || tab === "applied" ? "No jobs here. Try another tab or search." : "No jobs yet. Press Run to collect some.", list).className = "empty";
   for (const j of shown){
     const li = el("li", "", list); li.className = j.status;
     const info = el("div", "", li);
@@ -130,11 +153,18 @@ function draw(){
     el("small", clean(j.company) + (j.date_found ? ", found " + j.date_found : ""), info);
     if (j.skip_reason) el("small", "Skipped: " + j.skip_reason, info).title = j.evidence || "";
     else if (j.tech_terms) el("small", clean(j.tech_terms), info);
+    if (!j.skip_reason && j.evidence) el("small", "Check: " + clean(j.evidence), info);
+    if (j.applied_on) el("small", "Applied " + j.applied_on, info);
     const url = j.apply_link || j.job_link || "";
     if (url.startsWith("https://") || url.startsWith("http://")){
       const a = el("a", j.apply_type === "Easy Apply" ? "Easy Apply" : "Open job", li);
       a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer";
     }
+    el("button", applied[j.job_id] ? "Undo" : "Applied", li).onclick = async () => {
+      await fetch("/applied/" + encodeURIComponent(j.job_id), {method:"POST", headers:{"X-App":"1"}});
+      const d = await (await fetch("/data")).json();
+      applied = d.applied; draw();
+    };
   }
 }
 async function refresh(){
@@ -150,7 +180,7 @@ async function refresh(){
     const page = [...d.log.matchAll(/(\w+): page (\d+) of up to (\d+)/g)].pop();
     $("progress").hidden = !d.running && !page;
     $("pagetext").textContent = page
-      ? (d.running ? "On page " : "Stopped after page ") + page[2] + " of up to " + page[3]
+      ? page[1] + " search: " + (d.running ? "on page " : "stopped after page ") + page[2] + " of up to " + page[3]
       : "Opening LinkedIn";
     $("bar").max = page ? Number(page[3]) : 10;
     $("bar").value = page ? Number(page[2]) - 1 + (d.running ? 0 : 1) : 0;
@@ -160,8 +190,8 @@ async function refresh(){
     $("state").textContent = d.log.trim().split("\n").pop() || "Ready";
     $("log").textContent = d.log;
     $("export").hidden = d.running || !d.jobs.length;
-    const next = JSON.stringify(d.jobs);
-    if (next !== last){ last = next; jobs = d.jobs; draw(); }
+    const next = JSON.stringify([d.jobs, d.applied]);
+    if (next !== last){ last = next; jobs = d.jobs; applied = d.applied; draw(); }
   } catch { $("state").textContent = "Can’t reach app.py. Start it again, then reload."; }
   setTimeout(refresh, 1500);
 }
@@ -198,14 +228,17 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
         elif self.path == "/data":
-            self.reply(json.dumps({"running": running(), "log": log, "jobs": jobs()}))
+            self.reply(json.dumps({"running": running(), "log": log, "jobs": jobs(), "applied": applied()}))
         else:
             self.reply("{}", code=404)
 
     def do_POST(self):  # the custom header stops other websites from pressing Run
         if not self.local() or self.headers.get("X-App") != "1":
             return self.reply("{}", code=403)
-        act(self.path.strip("/"))
+        if self.path.startswith("/applied/"):
+            toggle_applied(self.path.rsplit("/", 1)[-1])
+        else:
+            act(self.path.strip("/"))
         self.reply("{}")
 
     def log_message(self, *args):

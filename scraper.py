@@ -17,8 +17,8 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).with_name(".env"))
 
 # ---------- settings ----------
-SEARCHES = ["swe"]        # names from KEYWORD_GROUPS to run
-MAX_PAGES = 3             # stops sooner if there's no Next button
+SEARCHES = ["software", "IT", "data"]  # names from KEYWORD_GROUPS to run
+MAX_PAGES = 4             # per search; stops sooner at the last page
 LOCATION = "Virginia, United States"
 SESSION = "session.json"
 CSV_PATH = "last_run.csv"
@@ -31,16 +31,12 @@ PAGE_LIST = '[data-testid="pagination-controls-list"]'
 VIRGINIA_GEO_ID = "101630962"
 
 KEYWORD_GROUPS = {
-    "swe": ["software engineer", "software developer", "application developer", "programmer", "associate developer"],
-    "web_mobile": ["web developer", "frontend developer", "backend developer", "full stack developer", "mobile developer"],
-    "data": ["data analyst", "data engineer", "data scientist", "business intelligence analyst", "database administrator"],
-    "ai_ml": ["machine learning engineer", "AI engineer", "MLOps engineer"],
-    "cloud_devops": ["cloud engineer", "DevOps engineer", "site reliability engineer", "platform engineer"],
-    "security": ["cybersecurity analyst", "security engineer", "SOC analyst", "information security analyst"],
-    "it_support": ["IT support", "help desk", "service desk", "desktop support", "IT technician"],
-    "infrastructure": ["systems administrator", "systems engineer", "network engineer", "network administrator"],
-    "qa": ["QA engineer", "QA analyst", "test engineer", "SDET"],
-    "analyst_other": ["systems analyst", "business systems analyst", "technical support engineer", "solutions engineer", "implementation specialist"],
+    "software": ["software engineer", "software developer", "web developer", "full stack developer",
+                 "mobile developer", "QA engineer", "DevOps engineer", "cloud engineer"],
+    "IT": ["IT support", "help desk", "IT technician", "desktop support", "systems administrator",
+           "network engineer", "cybersecurity analyst", "systems analyst"],
+    "data": ["data analyst", "data scientist", "data engineer", "business intelligence analyst",
+             "database administrator", "machine learning engineer", "AI engineer"],
 }
 
 # ---------- filters ----------
@@ -90,8 +86,15 @@ def needs_clearance(part):
     return not ELIGIBLE.search(part)  # e.g. "Secret clearance required"
 
 
+# "Degree OR 4+ years": a degree may be enough, so these are reviewed rather than skipped.
+DEGREE = re.compile(r"\b(degree|bachelor|master)", re.I)
+EITHER = re.compile(rf"\bor\b\s*,?\s*(?:(?:at least|a minimum of|minimum of)\s+)?{NUM}\s*\+?\s*(?:or more\s+)?(?:years?|yrs?)\b|"
+                    r"\b(?:in lieu of|instead of|substitute for)\b[^.;]{0,30}\bdegree", re.I)
+
+
 def skip_reason(description):
     """Return (reason, evidence sentence), or (None, "")."""
+    either = ""
     for part in re.split(r"\n|(?<=[.;!?])\s", description):
         evidence = part.strip()[:200]
         if needs_clearance(part):
@@ -100,11 +103,14 @@ def skip_reason(description):
             continue
         if HISTORY.search(part) and not re.search(r"requir|minimum|you", part, re.I):
             continue
+        if DEGREE.search(part) and EITHER.search(part):
+            either = evidence
+            continue
         for m in YEARS.finditer(part):
             years = int(WORDS.get(m.group(1).lower(), m.group(1)))
             if 2 < years <= 15 and (m.group(2) or re.search(r"experience|minimum|requir", part, re.I)):
                 return f"{years}+ years experience", evidence
-    return None, ""
+    return None, either
 
 
 def classify(description):
@@ -114,7 +120,7 @@ def classify(description):
     reason, evidence = skip_reason(description)
     if not reason and not terms:
         reason = "nothing technical"
-    status = "skipped" if reason else "match" if len(terms - WEAK) >= 2 else "review"
+    status = "skipped" if reason else "match" if not evidence and len(terms - WEAK) >= 2 else "review"
     return {"status": status, "skip_reason": reason or "", "evidence": evidence,
             "tech_terms": ", ".join(sorted(terms))}
 
@@ -232,20 +238,29 @@ def apply_entry_level(page):
 
 
 def process_card(page, card, group, seen):
-    job = {"category": group}
+    # Read the ID first, so that any later failure still records a link.
     try:
-        card.scroll_into_view_if_needed(timeout=10000)
-        page.wait_for_timeout(1000)
         job_id = card.get_attribute("componentkey", timeout=5000).rsplit("-", 1)[-1]
-        if job_id in seen:
-            return
-        seen.add(job_id)
-        job.update(job_id=job_id, job_link=f"https://www.linkedin.com/jobs/view/{job_id}/")
+    except Exception as error:
+        stop_if_warned(page)
+        print(f"Skipped a card with no readable ID: {type(error).__name__}")
+        return
+    if job_id in seen:
+        return
+    seen.add(job_id)
+    job = {"category": group, "job_id": job_id,
+           "job_link": f"https://www.linkedin.com/jobs/view/{job_id}/"}
+    job["apply_link"] = job["job_link"]
+    try:
+        # Scroll in the page itself: Playwright's own scroll waits for the card to hold still,
+        # which can time out.
+        card.evaluate("e => e.scrollIntoView({block: 'center'})", timeout=10000)
+        page.wait_for_timeout(1000)
         job.update(title=card_text(card, 0), company=card_text(card, 1))
         if SENIOR.search(job["title"]):
             write_row({**job, "status": "skipped", "skip_reason": "senior title"})
             return
-        card.locator("p").first.click(timeout=10000)
+        card.locator("p").first.evaluate("e => e.click()", timeout=10000)
         page.wait_for_url(f"**currentJobId={job_id}**", timeout=10000)
         # Wait for this job's panel, so the previous description isn't read by mistake.
         page.locator(f'[componentkey^="JobDetails"][componentkey$="_{job_id}"]').first.wait_for(
@@ -292,7 +307,7 @@ def scrape_group(page, group, titles, seen, pages):
             if not number.count():
                 print(f"No page {page_num + 2} button, so this was the last page.")
                 return
-            number.click()
+            number.evaluate("e => e.click()")
             page.wait_for_timeout(5000)
 
 

@@ -5,6 +5,7 @@ session.json
 # scraped data and debug files
 jobs.csv
 last_run.csv*
+applied.json*
 jobs_*.csv
 jobs_old_*.csv
 debug_page.*
