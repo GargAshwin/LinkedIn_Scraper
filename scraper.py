@@ -7,8 +7,9 @@ Keep session.json private (add it to .gitignore).
 """
 import csv
 import re
+import sys
 from collections import Counter
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 import os
@@ -17,10 +18,10 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).with_name(".env"))
 
 # ---------- settings ----------
-#SEARCHES = ["internship", "internship_us", "new_grad", "new_grad_us", "entry_level", "entry_level_us", "software", "IT", "data"]  # names from KEYWORD_GROUPS to run
-SEARCHES = ["new_grad", "new_grad_us", "entry_level", "entry_level_us"]  # names from KEYWORD_GROUPS to run
-MAX_PAGES = 1             # per search; stops sooner at the last page
+SEARCHES = ["internship", "internship_us", "new_grad", "new_grad_us", "entry_level", "entry_level_us", "software", "IT", "data"]  # names from KEYWORD_GROUPS to run
+MAX_PAGES = 4             # per search; stops sooner at the last page
 LOCATION = "Virginia, United States"
+BREAK_MINUTES = 5        # pause between sections; 0 turns it off
 SESSION = "session.json"
 CSV_PATH = "last_run.csv"
 
@@ -249,7 +250,11 @@ def apply_entry_level(page):
         page.get_by_text(re.compile(r"^show (results|\d)", re.I)).first.click(timeout=10000)
         page.wait_for_timeout(5000)
     except Exception:
-        input("Couldn't set Entry level. Set it in the browser, then press Enter here... ")
+        # Don't stall an unattended run: carry on unfiltered and save the page for fixing.
+        print("WARNING: couldn't set Entry level, so this search is unfiltered.")
+        Path("debug_filter.html").write_text(page.content(), encoding="utf-8")
+        page.screenshot(path="debug_filter.png")
+        page.keyboard.press("Escape")  # close the filter menu if it's open
 
 
 def process_card(page, card, group, seen):
@@ -303,7 +308,8 @@ def scrape_group(page, group, titles, seen, pages):
     if not group.startswith(("internship", "new_grad")):
         apply_entry_level(page)
     if not group.endswith("_us") and not page.get_by_text(re.compile("Virginia")).count():
-        input("Set the location to Virginia in the browser, then press Enter here... ")
+        print(f"WARNING: skipped the {group} search, because the page didn't show Virginia.")
+        return
     for page_num in range(pages):
         stop_if_warned(page)
         cards = page.locator(CARD)
@@ -331,6 +337,17 @@ def page_button(page, number):
     return page.locator(PAGE_LIST).get_by_text(str(number), exact=True).first
 
 
+def section(group):
+    return "tech" if group in ("software", "IT", "data") else re.sub("_us$", "", group)
+
+
+def take_break(page, next_group):
+    resume = datetime.now() + timedelta(minutes=BREAK_MINUTES)
+    print(f"Break until {resume:%H:%M}, then {section(next_group)}")
+    page.wait_for_timeout(BREAK_MINUTES * 60_000)
+    print(f"Break over, starting {section(next_group)}")
+
+
 def main():
     from playwright.sync_api import sync_playwright
 
@@ -345,7 +362,10 @@ def main():
             if not saved:
                 log_in(page)
                 context.storage_state(path=SESSION)
-            for group in SEARCHES:
+            searches = sys.argv[1:] or SEARCHES  # e.g. python scraper.py internship
+            for number, group in enumerate(searches):
+                if number and BREAK_MINUTES and section(group) != section(searches[number - 1]):
+                    take_break(page, group)
                 scrape_group(page, group, KEYWORD_GROUPS[group], seen, MAX_PAGES)
             browser.close()
     finally:

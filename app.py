@@ -16,6 +16,14 @@ PORT = 8765
 proc = None
 log = ""
 lock = threading.Lock()
+current = ""
+CATEGORIES = {  # button -> searches in scraper.py
+    "internship": ["internship", "internship_us"],
+    "new_grad": ["new_grad", "new_grad_us"],
+    "entry_level": ["entry_level", "entry_level_us"],
+    "tech": ["software", "IT", "data"],
+    "all": [],
+}
 
 
 def running():
@@ -29,13 +37,13 @@ def read_output(p):
 
 
 def act(action):
-    global proc, log
+    global proc, log, current
     with lock:
-        if action == "run" and not running():
+        if action.startswith("run/") and action[4:] in CATEGORIES and not running():
             log = ""
-            (HERE / "last_run.csv").unlink(missing_ok=True)  # every run starts empty
+            current = action[4:]
             proc = subprocess.Popen(
-                [sys.executable, "-u", "scraper.py"], cwd=HERE, stdin=subprocess.PIPE,
+                [sys.executable, "-u", "scraper.py", *CATEGORIES[current]], cwd=HERE, stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             threading.Thread(target=read_output, args=(proc,), daemon=True).start()
         elif action == "continue" and running():
@@ -87,7 +95,8 @@ header{background:#0b3d85;color:#fff;border-bottom:5px solid var(--light);paddin
 h1{margin:0;font-size:34px;font-weight:800;letter-spacing:-.02em;flex:1}
 button{font:600 15px "Public Sans",system-ui,sans-serif;border-radius:6px;border:1px solid var(--line);background:var(--sheet);color:var(--ink);padding:8px 16px;cursor:pointer}
 button:disabled{opacity:.5;cursor:default}
-#run{background:var(--light);border-color:var(--light);color:#0b2548;font-size:18px;padding:12px 34px}
+.run{background:var(--light);border-color:var(--light);color:#0b2548;padding:11px 18px}
+#runs{width:100%;margin:0}
 main{max-width:1000px;margin:auto;padding:20px}
 details{margin-bottom:18px;color:var(--dim)}
 pre{white-space:pre-wrap;background:var(--sheet);border:1px solid var(--line);padding:12px;max-height:220px;overflow:auto;font-size:12px}
@@ -104,12 +113,12 @@ a{color:var(--accent);font-weight:600;white-space:nowrap}
 .empty{padding:32px;color:var(--dim);display:block}
 .spin{display:inline-block;width:15px;height:15px;margin-right:9px;vertical-align:-2px;border:3px solid #0b2548;border-right-color:transparent;border-radius:50%;animation:spin .8s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
-#run:disabled{opacity:1}
+.run:disabled{opacity:.6}.run.active:disabled{opacity:1}
 #progress{margin-bottom:16px}
 progress{width:100%;height:12px;accent-color:var(--accent)}
 </style></head><body>
 <header><h1>Entry-level tech jobs</h1>
-<button id="continue" hidden>Continue</button><button id="stop" hidden>Stop</button><button id="export" hidden>Export CSV</button><button id="run">Run</button></header>
+<button id="continue" hidden>Continue</button><button id="stop" hidden>Stop</button><button id="export" hidden>Export CSV</button><nav id="runs"><button class="run" data-key="internship">Internships</button><button class="run" data-key="new_grad">New grad</button><button class="run" data-key="entry_level">Entry level</button><button class="run" data-key="tech">Tech roles</button><button class="run" data-key="all">Run all</button></nav></header>
 <main>
 <div id="progress" hidden><span id="pagetext"></span><progress id="bar" max="10"></progress></div>
 <details id="activity"><summary id="state">Ready</summary><pre id="log"></pre></details>
@@ -144,7 +153,7 @@ function draw(){
   const q = search.value.toLowerCase();
   const shown = inTab(tab).filter(j =>
     [j.title, j.company, j.tech_terms].join(" ").toLowerCase().includes(q));
-  if (!shown.length) el("li", jobs.length || tab === "applied" ? "No jobs here. Try another tab or search." : "No jobs yet. Press Run to collect some.", list).className = "empty";
+  if (!shown.length) el("li", jobs.length || tab === "applied" ? "No jobs here. Try another tab or search." : "No jobs yet. Pick a category above to collect some.", list).className = "empty";
   for (const j of shown){
     const li = el("li", "", list); li.className = j.status;
     const info = el("div", "", li);
@@ -170,18 +179,27 @@ function draw(){
 async function refresh(){
   try {
     const d = await (await fetch("/data")).json();
-    $("run").disabled = d.running;
-    if ($("run").dataset.on !== String(d.running)){  // only redraw on change, so the spinner stays smooth
-      $("run").dataset.on = d.running;
-      $("run").replaceChildren();
-      if (d.running) el("span", "", $("run")).className = "spin";
-      $("run").append(d.running ? "Running" : "Run");
+    for (const btn of runs){
+      btn.disabled = d.running;
+      const active = d.running && d.current === btn.dataset.key;
+      if (btn.classList.contains("active") === active) continue;  // keeps the spinner smooth
+      btn.classList.toggle("active", active);
+      btn.replaceChildren();
+      if (active) el("span", "", btn).className = "spin";
+      btn.append(btn.dataset.label);
     }
+    $("stop").hidden = !d.running;
+    $("continue").hidden = !(d.running && d.log.trimEnd().endsWith("press Enter here..."));
+    if (!$("continue").hidden) $("activity").open = true;
+    $("state").textContent = d.log.trim().split("\n").pop() || "Ready";
+    $("log").textContent = d.log;
     const page = [...d.log.matchAll(/(\w+): page (\d+) of up to (\d+)/g)].pop();
     $("progress").hidden = !d.running && !page;
     $("pagetext").textContent = page
       ? page[1] + " search: " + (d.running ? "on page " : "stopped after page ") + page[2] + " of up to " + page[3]
       : "Opening LinkedIn";
+    const rest = d.log.match(/Break until [^\n]*(?![\s\S]*(?:: page \d|Break over))/);
+    if (rest && d.running) $("pagetext").textContent = rest[0];
     $("bar").max = page ? Number(page[3]) : 10;
     $("bar").value = page ? Number(page[2]) - 1 + (d.running ? 0 : 1) : 0;
     $("stop").hidden = !d.running;
@@ -196,7 +214,12 @@ async function refresh(){
   setTimeout(refresh, 1500);
 }
 $("export").onclick = () => { location.href = "/export"; };
-for (const id of ["run", "stop", "continue"])
+const runs = [...document.querySelectorAll(".run")];
+for (const b of runs){
+  b.dataset.label = b.textContent;
+  b.onclick = () => fetch("/run/" + b.dataset.key, {method:"POST", headers:{"X-App":"1"}});
+}
+for (const id of ["stop", "continue"])
   $(id).onclick = () => fetch("/" + id, {method:"POST", headers:{"X-App":"1"}});
 draw(); refresh();
 </script></body></html>"""
@@ -228,7 +251,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
         elif self.path == "/data":
-            self.reply(json.dumps({"running": running(), "log": log, "jobs": jobs(), "applied": applied()}))
+            self.reply(json.dumps({"running": running(), "current": current, "log": log, "jobs": jobs(), "applied": applied()}))
         else:
             self.reply("{}", code=404)
 
@@ -247,6 +270,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    (HERE / "last_run.csv").unlink(missing_ok=True)  # wiped only on start, after the port check
     url = f"http://127.0.0.1:{PORT}"
     print(f"Open {url} (Ctrl+C to quit)")
     webbrowser.open(url)
